@@ -1,0 +1,24 @@
+{
+  "name": "Cadence — interval lab & time ledger",
+  "short_name": "Cadence",
+  "description": "Build your own work/break interval combinations, run the timer, and see exactly where your hours went.",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
+  "background_color": "#0c0a09",
+  "theme_color": "#0c0a09",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Console", "url": "/#console", "description": "Run the timer" },
+    { "name": "Ledger", "url": "/#ledger", "description": "Log by date" },
+    { "name": "Calendar", "url": "/#calendar", "description": "Calendar tracking" },
+    { "name": "Insights", "url": "/#insights", "description": "Work vs waste" }
+  ]
+}
