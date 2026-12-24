@@ -86,6 +86,8 @@ export type Settings = {
   theme: string;
   density: "cozy" | "compact";
   keepAwake: boolean;
+  /** seconds between sheet syncs (the app uses 2) */
+  syncSeconds: number;
   /** Google Sheets / Apps Script backend */
   sheetUrl: string;
   sheetSecret: string;

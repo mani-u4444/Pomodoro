@@ -2,7 +2,18 @@
 
 import { useMemo, useState } from "react";
 import { APPS_SCRIPT, SHEET_STEPS, SHEET_TABS } from "@/lib/appsScript";
-import { isSheetUrl, queued, routineRow, sessionRow, sheets, taskRow, flushQueue } from "@/lib/gsync";
+import {
+  flushQueue,
+  isSheetUrl,
+  parseSettingsRow,
+  queued,
+  routineRow,
+  sessionRow,
+  settingsRow,
+  sheets,
+  sheetUrlProblem,
+  taskRow,
+} from "@/lib/gsync";
 import { Btn, Chip, Field, Info, Panel, SrOnly, Tag, Toggle, cx } from "./ui";
 import type { Routine, Session, Settings, Task } from "@/lib/types";
 import { fmtMin } from "@/lib/utils";
@@ -13,14 +24,26 @@ type Props = {
   sessions: Session[];
   tasks: Task[];
   routines: Routine[];
+  owner: string;
   onImported: () => void;
+  onSettings?: (row: Record<string, unknown>) => void;
   say: (msg: string, action?: { label: string; run: () => void }) => void;
 };
 
 const short = (v: string | null) =>
   v ? new Date(v).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "never";
 
-export default function SheetsPanel({ settings, onSave, sessions, tasks, routines, onImported, say }: Props) {
+export default function SheetsPanel({
+  settings,
+  onSave,
+  sessions,
+  tasks,
+  routines,
+  owner,
+  onImported,
+  onSettings,
+  say,
+}: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<{ tone: "ok" | "bad" | "idle"; text: string }>({
     tone: "idle",
@@ -70,6 +93,7 @@ export default function SheetsPanel({ settings, onSave, sessions, tasks, routine
         sessions: sessions.map((s) => sessionRow(s, taskNames, routineNames)),
         tasks: tasks.map(taskRow),
         routines: routines.map(routineRow),
+        settings: [settingsRow({ ...settings, sheetSecret: "***" }, owner)],
       };
       const res = await sheets.push(settings.sheetUrl, settings.sheetSecret, payload);
       if (!res.ok) throw new Error(res.error || "Push failed");
@@ -197,6 +221,11 @@ export default function SheetsPanel({ settings, onSave, sessions, tasks, routine
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ rows: payload }),
       }).then((x) => x.json());
+      // restore the profile that was pushed with the ledger (theme, tones, goal, cadence)
+      const sheetSettings = (res.settings || []) as { owner?: string }[];
+      const mine = sheetSettings.find((r) => String(r.owner) === owner) || sheetSettings[0];
+      const parsed = parseSettingsRow(mine as never);
+      if (parsed && onSettings) onSettings(parsed);
       const stamp = new Date().toISOString();
       setStatus({
         tone: "ok",
@@ -262,7 +291,7 @@ export default function SheetsPanel({ settings, onSave, sessions, tasks, routine
           <Field
             label="Web app URL (ends in /exec)"
             hint="Deploy → Web app → copy the URL. Stored on this device and in your settings row."
-            error={!settings.sheetUrl || linked ? undefined : "That does not look like an Apps Script /exec URL."}
+            error={sheetUrlProblem(settings.sheetUrl) ?? undefined}
           >
             <input
               className="field mono"
@@ -324,7 +353,20 @@ export default function SheetsPanel({ settings, onSave, sessions, tasks, routine
           {status.text}
         </p>
 
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Field as="group" label="Sync cadence" hint="the app pushes local changes and pulls remote rows on this loop">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[1, 2, 5, 15, 60].map((s) => (
+              <Chip key={s} active={(settings.syncSeconds || 2) === s} onClick={() => set({ syncSeconds: s })}>
+                every {s}s
+              </Chip>
+            ))}
+            <span className="mono ml-2 text-[12px] text-cream-mute">
+              default 2s · push is instant, remote rows are re-read every 15s
+            </span>
+          </div>
+        </Field>
+
+        <div className="grid gap-3 sm:grid-cols-2">
           <Toggle
             checked={settings.sheetAutoPush}
             onChange={(v) => {
@@ -409,13 +451,59 @@ export default function SheetsPanel({ settings, onSave, sessions, tasks, routine
         )}
       </Panel>
 
-      <Panel eyebrow="deploying to vercel" title="Environment you will need" bodyClass="p-4">
-        <ul className="mono flex flex-col gap-2 text-[12.5px] text-cream-dim">
-          <li>DATABASE_URL — postgres connection string (Neon, Supabase, Vercel Postgres)</li>
-          <li>nothing else — the sheet URL and secret live in Settings, not in env</li>
-          <li className="text-cream-mute">Schema: npx drizzle-kit push, then open Settings → Pull from sheet to restore data</li>
+      <Panel eyebrow="after you deploy" title="Nothing left to configure" bodyClass="p-4">
+        <ul className="flex flex-col gap-2.5 text-[12.5px] text-cream-mute">
+          <li className="flex gap-2.5">
+            <span aria-hidden className="mono text-moss">✓</span>
+            <span>
+              <b className="text-cream-dim">No environment variables.</b> The URL and secret live in this panel, in your
+              account profile — not in the build. Nothing to redeploy when you change them.
+            </span>
+          </li>
+          <li className="flex gap-2.5">
+            <span aria-hidden className="mono text-moss">✓</span>
+            <span>
+              <b className="text-cream-dim">No database service.</b> Your spreadsheet is the store; the browser cache
+              only makes the first paint instant.
+            </span>
+          </li>
+          <li className="flex gap-2.5">
+            <span aria-hidden className="mono text-moss">✓</span>
+            <span>
+              <b className="text-cream-dim">Automatic relay.</b> Cadence calls Google straight from the browser; if a
+              network blocks that, the same request is retried through the app server, so a locked-down laptop or phone
+              still syncs.
+            </span>
+          </li>
+        </ul>
+
+        <h3 className="eyebrow mt-5 mb-2">If a test fails, it is one of these</h3>
+        <ul className="flex flex-col gap-2 text-[12.5px] text-cream-mute">
+          <Trouble
+            fix="Open Deploy → Manage deployments → latest → copy the Web app URL. It must end in /exec, not /edit or /dev."
+          >
+            “The URL must end in /exec” — you pasted the editor link.
+          </Trouble>
+          <Trouble fix="Re-deploy with “Who has access: Anyone”. Private deployments redirect to a Google sign-in page, which the app cannot follow.">
+            “Google asked for a sign-in” — the deployment is restricted.
+          </Trouble>
+          <Trouble fix="Save the SECRET in the script, Deploy → New deployment (a new version), then paste the same value here.">
+            “wrong secret” — the script and this panel disagree, or you edited without re-deploying.
+          </Trouble>
+          <Trouble fix="Press Test connection again; if the tabs are missing, open the Apps Script editor and run setup_ once.">
+            “answered with a web page” — the deployment version is stale or the script failed to save.
+          </Trouble>
         </ul>
       </Panel>
     </div>
+  );
+}
+
+function Trouble({ children, fix }: { children: React.ReactNode; fix: string }) {
+  return (
+    <li className="rounded-lg border hairline bg-ink-900/45 px-3 py-2.5">
+      <span className="block text-[13px] text-cream-dim">{children}</span>
+      <span className="mt-0.5 block text-[12px] text-cream-mute">{fix}</span>
+    </li>
   );
 }

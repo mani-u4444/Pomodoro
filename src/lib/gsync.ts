@@ -14,7 +14,9 @@ export type SheetResponse = {
   sessions?: number | Row[];
   tasks?: number | Row[];
   routines?: number | Row[];
-  wiped?: { sessions: number; tasks: number; routines: number };
+  settings?: number | Row[];
+  wiped?: { sessions: number; tasks: number; routines: number; settings?: number };
+  via?: string;
 };
 
 export type Row = Record<string, string | number | boolean>;
@@ -25,27 +27,79 @@ export function isSheetUrl(url: string) {
   return /script\.google\.com\/macros\/s\/.+\/exec/i.test(u) || /^https?:\/\//i.test(u);
 }
 
+const EXEC_RE = /^https:\/\/script\.google\.com\/(u\/\d+\/)?macros\/s\/[A-Za-z0-9_-]+\/(exec|dev)$/i;
+
+export function sheetUrlProblem(url: string): string | null {
+  const u = (url || "").trim();
+  if (!u) return "Add the web app URL first — it ends in /exec.";
+  if (!/^https:\/\//i.test(u)) return "The URL must start with https://";
+  if (!/script\.google\.com/i.test(u)) return "That is not a Google Apps Script URL (script.google.com).";
+  if (!/(exec|dev)$/i.test(u)) {
+    return u.replace(/\/+$/, "").endsWith("/edit")
+      ? "That is the editor link. Use Deploy → Manage deployments → copy the Web app URL (ends in /exec)."
+      : "The URL must end in /exec — copy it from Deploy → Manage deployments.";
+  }
+  if (!EXEC_RE.test(u)) return "That /exec URL looks incomplete or has extra characters.";
+  return null;
+}
+
+function friendlyHtml(text: string) {
+  if (/accounts\.google\.com|Sign in - Google Accounts/i.test(text)) {
+    return "Google asked for a sign-in, so the deployment is private. Re-deploy with “Who has access: Anyone”.";
+  }
+  if (/<html/i.test(text)) {
+    return "The script answered with a web page instead of JSON. Check the URL ends in /exec and that the deployment is the latest version.";
+  }
+  return "The script answered with something that is not JSON.";
+}
+
+/**
+ * Direct browser → Apps Script call, with an automatic server relay fallback.
+ * `text/plain` is deliberate: Apps Script cannot answer a CORS pre-flight.
+ */
 async function call(url: string, secret: string, payload: Record<string, unknown>): Promise<SheetResponse> {
+  const problem = sheetUrlProblem(url);
+  if (problem) throw new Error(problem);
   const target = url.trim();
-  if (!target) throw new Error("Add your Apps Script /exec URL first.");
-  let res: Response;
+  const body = JSON.stringify({ secret, ...payload });
+
+  const parse = async (res: Response): Promise<SheetResponse | null> => {
+    const text = await res.text();
+    try {
+      return JSON.parse(text) as SheetResponse;
+    } catch {
+      throw new Error(friendlyHtml(text));
+    }
+  };
+
   try {
-    // text/plain keeps the request simple (no CORS preflight) — Apps Script cannot answer OPTIONS
-    res = await fetch(target, {
+    const res = await fetch(target, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ secret, ...payload }),
+      body,
       redirect: "follow",
     });
-  } catch {
-    throw new Error("Could not reach the Apps Script endpoint — check the URL and your connection.");
+    const out = await parse(res);
+    if (out) return out;
+  } catch (err) {
+    // only a transport failure falls through to the relay; script errors surface as messages
+    const message = err instanceof Error ? err.message : "";
+    if (message && !/failed to fetch|networkerror|load failed/i.test(message)) throw err;
   }
-  const text = await res.text();
+
   try {
-    return JSON.parse(text) as SheetResponse;
-  } catch {
+    const relay = await fetch("/api/sheets", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url: target, secret, ...payload }),
+    });
+    const out = (await relay.json()) as SheetResponse;
+    if (out?.ok) return { ...out, via: "relay" };
+    throw new Error(out?.error || "Neither the browser nor the server could reach your sheet.");
+  } catch (e) {
+    if (e instanceof Error && e.message && !/json|unexpected/i.test(e.message)) throw e;
     throw new Error(
-      "Apps Script replied with HTML instead of JSON. Check the URL ends in /exec and the deployment allows access.",
+      "Could not reach Google from this device or from the server. Check your connection, then press Test connection again.",
     );
   }
 }
@@ -92,6 +146,26 @@ export function taskRow(t: Task): Row {
     notes: t.notes ?? "",
     createdAt: t.createdAt,
   };
+}
+
+/** your whole profile as one JSON row, so settings survive a new device */
+export function settingsRow(settings: Record<string, unknown>, owner: string): Row {
+  return {
+    syncId: `settings-${owner || "default"}`,
+    owner: owner || "default",
+    json: JSON.stringify(settings),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function parseSettingsRow(row: Row | undefined): Record<string, unknown> | null {
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(String(row.json || "{}"));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
 }
 
 export function routineRow(r: Routine): Row {
@@ -164,7 +238,7 @@ export const sheets = {
   push: (
     url: string,
     secret: string,
-    data: { sessions: Row[]; tasks: Row[]; routines: Row[] },
+    data: { sessions: Row[]; tasks: Row[]; routines: Row[]; settings?: Row[] },
   ) => call(url, secret, { action: "push", ...data }),
   append: (url: string, secret: string, session: Row) =>
     call(url, secret, { action: "append", sessions: [session] }),

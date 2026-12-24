@@ -10,16 +10,15 @@ import {
 } from "react";
 import { IconClose } from "./icons";
 
-/* Settings sub-panels are re-exported from the shared UI module so the app shell
-   has a single import surface for primitives and panels alike. */
-export { default as ToneStudio } from "./ToneStudio";
-export { default as AppearancePanel } from "./AppearancePanel";
-
 export function cx(...parts: (string | false | null | undefined)[]) {
   return parts.filter(Boolean).join(" ");
 }
 
-/* ---------------------------------- text --------------------------------- */
+/* Settings sub-panels, reachable from the shared UI surface (real module paths only). */
+export { default as AppearancePanel } from "./AppearancePanel";
+export { default as ToneStudio } from "./ToneStudio";
+
+/* ---------------------------------- text ---------------------------------- */
 
 export function SrOnly({ children }: { children: ReactNode }) {
   return <span className="sr-only">{children}</span>;
@@ -29,7 +28,7 @@ export function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="key">{children}</kbd>;
 }
 
-/** accessible inline explanation — works with mouse, touch and keyboard */
+/** accessible inline explanation — mouse, touch and keyboard */
 export function Info({ text, label }: { text: string; label?: string }) {
   const id = useId();
   const [open, setOpen] = useState(false);
@@ -39,7 +38,7 @@ export function Info({ text, label }: { text: string; label?: string }) {
         type="button"
         aria-describedby={open ? id : undefined}
         aria-expanded={open}
-        aria-label={label ?? `What does “${text.slice(0, 24)}…” mean?`}
+        aria-label={label ?? "What does this mean?"}
         onClick={() => setOpen((v) => !v)}
         onBlur={() => setOpen(false)}
         onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
@@ -59,7 +58,7 @@ export function Info({ text, label }: { text: string; label?: string }) {
   );
 }
 
-/* --------------------------------- layout -------------------------------- */
+/* --------------------------------- layout --------------------------------- */
 
 export function Panel({
   title,
@@ -68,7 +67,6 @@ export function Panel({
   children,
   className,
   bodyClass,
-  as: Tag = "section",
   hidden,
 }: {
   title?: ReactNode;
@@ -77,17 +75,11 @@ export function Panel({
   children: ReactNode;
   className?: string;
   bodyClass?: string;
-  as?: "section" | "div" | "aside" | "form";
   hidden?: boolean;
 }) {
   const headingId = useId();
-  const Cmp = Tag as "section";
   return (
-    <Cmp
-      aria-labelledby={title ? headingId : undefined}
-      hidden={hidden}
-      className={cx("panel overflow-hidden", className)}
-    >
+    <section aria-labelledby={title ? headingId : undefined} hidden={hidden} className={cx("panel overflow-hidden", className)}>
       {(title || right) && (
         <header className="pad-head flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b hairline">
           <div className="min-w-0">
@@ -106,14 +98,11 @@ export function Panel({
         </header>
       )}
       <div className={cx("pad", bodyClass)}>{children}</div>
-    </Cmp>
+    </section>
   );
 }
 
-/**
- * Label + control wrapper. Renders a real <label> when it wraps exactly one
- * control, otherwise a group with a visible heading (multi-control rows).
- */
+/** label + control wrapper: real <label> for one control, role=group for many */
 export function Field({
   label,
   children,
@@ -131,18 +120,18 @@ export function Field({
   as?: "label" | "group";
   required?: boolean;
 }) {
-  const hintId = useId();
+  const id = useId();
   const body = (
     <>
       {label && (
-        <span className="eyebrow mb-1.5 block" id={as === "group" ? `${hintId}-label` : undefined}>
+        <span className="eyebrow mb-1.5 block" id={as === "group" ? `${id}-label` : undefined}>
           {label}
           {required && <span aria-hidden> *</span>}
         </span>
       )}
       {children}
       {hint && (
-        <span id={hintId} className="mt-1.5 block text-[12px] leading-snug text-cream-mute">
+        <span id={`${id}-hint`} className="mt-1.5 block text-[12px] leading-snug text-cream-mute">
           {hint}
         </span>
       )}
@@ -155,19 +144,24 @@ export function Field({
   );
   if (as === "group") {
     return (
-      <div role="group" aria-labelledby={label ? `${hintId}-label` : undefined} aria-describedby={hint ? hintId : undefined} className={cx("block", className)}>
+      <div
+        role="group"
+        aria-labelledby={label ? `${id}-label` : undefined}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        className={cx("block", className)}
+      >
         {body}
       </div>
     );
   }
   return (
-    <label className={cx("block", className)} aria-describedby={hint ? hintId : undefined}>
+    <label className={cx("block", className)} aria-describedby={hint ? `${id}-hint` : undefined}>
       {body}
     </label>
   );
 }
 
-/* -------------------------------- controls ------------------------------- */
+/* --------------------------------- controls -------------------------------- */
 
 type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "ghost" | "outline" | "danger" | "soft";
@@ -176,23 +170,14 @@ type BtnProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   hideLabel?: boolean;
 };
 
-export function Btn({
-  variant = "outline",
-  size = "md",
-  icon,
-  hideLabel,
-  className,
-  children,
-  ...rest
-}: BtnProps) {
+export function Btn({ variant = "outline", size = "md", icon, hideLabel, className, children, ...rest }: BtnProps) {
   const sizes = {
     sm: "text-[12px] px-2.5 py-1.5 gap-1.5",
     md: "text-[13.5px] px-3.5 py-2 gap-2",
     lg: "text-[15px] px-5 py-3 gap-2.5",
   };
   const variants = {
-    primary:
-      "bg-amber text-on-accent font-semibold hover:bg-amber-soft shadow-[0_10px_28px_-16px_rgba(230,162,68,0.9)]",
+    primary: "bg-amber text-on-accent font-semibold hover:bg-amber-soft shadow-[0_10px_28px_-16px_rgba(0,0,0,0.7)]",
     soft: "bg-cream/12 text-cream hover:bg-cream/20",
     outline: "border hairline text-cream-dim hover:text-cream hover:border-amber/60 hover:bg-cream/5",
     ghost: "text-cream-mute hover:text-cream hover:bg-cream/10",
@@ -239,7 +224,9 @@ export function Chip({
       style={active && color ? { borderColor: color, color, background: `${color}24` } : undefined}
       className={cx(
         "lift rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition",
-        active ? "border-amber/70 bg-amber/14 text-amber" : "hairline text-cream-mute hover:border-cream/25 hover:text-cream-dim",
+        active
+          ? "border-amber/70 bg-amber/14 text-amber"
+          : "hairline text-cream-mute hover:border-cream/25 hover:text-cream-dim",
         className,
       )}
     >
@@ -248,7 +235,7 @@ export function Chip({
   );
 }
 
-/** single-select group with roving tabindex + arrow keys (tabs, filters, ranges) */
+/** single-select group with roving tabindex + arrow keys */
 export function Segmented<T extends string | number>({
   options,
   value,
@@ -256,7 +243,6 @@ export function Segmented<T extends string | number>({
   label,
   orientation = "horizontal",
   className,
-  idPrefix,
 }: {
   options: { value: T; label: string; icon?: ReactNode; hint?: string }[];
   value: T;
@@ -264,11 +250,12 @@ export function Segmented<T extends string | number>({
   label: string;
   orientation?: "horizontal" | "vertical";
   className?: string;
-  idPrefix?: string;
 }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const idx = Math.max(0, options.findIndex((o) => o.value === value));
-  const base = idPrefix ?? label.toLowerCase().replace(/\s+/g, "-");
+  const idx = Math.max(
+    0,
+    options.findIndex((o) => o.value === value),
+  );
 
   const move = (from: number, dir: number) => {
     const next = (from + dir + options.length) % options.length;
@@ -277,11 +264,7 @@ export function Segmented<T extends string | number>({
   };
 
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className={cx("flex gap-1.5", orientation === "vertical" && "flex-col", className)}
-    >
+    <div role="group" aria-label={label} className={cx("flex flex-wrap gap-1.5", orientation === "vertical" && "flex-col", className)}>
       {options.map((o, i) => {
         const selected = o.value === value;
         return (
@@ -290,19 +273,18 @@ export function Segmented<T extends string | number>({
             ref={(el) => {
               refs.current[i] = el;
             }}
-            id={`${base}-tab-${i}`}
             type="button"
             aria-pressed={selected}
             tabIndex={i === idx ? 0 : -1}
-            title={o.hint}
+            title={o.hint ?? o.label}
             onClick={() => onChange(o.value)}
             onKeyDown={(e) => {
-              const fwd = orientation === "vertical" ? ["ArrowDown"] : ["ArrowRight"];
-              const back = orientation === "vertical" ? ["ArrowUp"] : ["ArrowLeft"];
-              if (fwd.includes(e.key)) {
+              const fwd = orientation === "vertical" ? "ArrowDown" : "ArrowRight";
+              const back = orientation === "vertical" ? "ArrowUp" : "ArrowLeft";
+              if (e.key === fwd) {
                 e.preventDefault();
                 move(i, 1);
-              } else if (back.includes(e.key)) {
+              } else if (e.key === back) {
                 e.preventDefault();
                 move(i, -1);
               } else if (e.key === "Home") {
@@ -352,19 +334,8 @@ export function Toggle({
         <span className="block text-[13.5px] font-medium text-cream">{label}</span>
         {hint && <span className="mt-0.5 block text-[12px] text-cream-mute">{hint}</span>}
       </span>
-      <span
-        aria-hidden
-        className={cx(
-          "relative h-6 w-11 shrink-0 rounded-full transition-colors",
-          checked ? "bg-amber" : "bg-cream/18",
-        )}
-      >
-        <span
-          className={cx(
-            "absolute top-1 h-4 w-4 rounded-full bg-ink-950 transition-all",
-            checked ? "left-[26px]" : "left-1",
-          )}
-        />
+      <span aria-hidden className={cx("relative h-6 w-11 shrink-0 rounded-full transition-colors", checked ? "bg-amber" : "bg-cream/18")}>
+        <span className={cx("absolute top-1 h-4 w-4 rounded-full bg-ink-950 transition-all", checked ? "left-[26px]" : "left-1")} />
       </span>
     </button>
   );
@@ -399,7 +370,7 @@ export function Modal({
         ) ?? [],
       ).filter((el) => el.offsetParent !== null);
 
-    window.setTimeout(() => focusables()[0]?.focus(), 30);
+    const timer = window.setTimeout(() => focusables()[0]?.focus(), 30);
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -421,6 +392,7 @@ export function Modal({
     };
     document.addEventListener("keydown", onKey);
     return () => {
+      window.clearTimeout(timer);
       document.removeEventListener("keydown", onKey);
       prev?.focus?.();
     };
@@ -441,10 +413,7 @@ export function Modal({
           wide ? "sm:max-w-3xl" : "sm:max-w-lg",
         )}
       >
-        <span
-          aria-hidden
-          className="mx-auto mb-3 block h-1.5 w-10 rounded-full bg-cream/25 sm:hidden"
-        />
+        <span aria-hidden className="mx-auto mb-3 block h-1.5 w-10 rounded-full bg-cream/25 sm:hidden" />
         <div className="mb-4 flex items-start justify-between gap-4">
           <div>
             <h3 id={titleId} className="text-[21px] font-bold leading-tight">
@@ -457,7 +426,7 @@ export function Modal({
             )}
           </div>
           <Btn variant="ghost" size="sm" onClick={onClose} aria-label={`Close ${title}`}>
-            <IconClose className="h-4.5 w-4.5" />
+            <IconClose className="h-4 w-4" />
           </Btn>
         </div>
         {children}
@@ -466,12 +435,12 @@ export function Modal({
   );
 }
 
-/* --------------------------------- data viz ------------------------------ */
+/* -------------------------------- data viz -------------------------------- */
 
 export function Meter({
   value,
   color,
-  track = "rgba(244,236,224,0.09)",
+  track = "rgba(160,150,138,0.18)",
   height = 7,
   label,
   text,
@@ -503,8 +472,7 @@ export function Meter({
 export function Tag({ children, color, solid }: { children: ReactNode; color: string; solid?: boolean }) {
   return (
     <span
-      aria-hidden={false}
-      style={solid ? { background: color, color: "#140f0a" } : { background: `${color}24`, color, borderColor: `${color}66` }}
+      style={solid ? { background: color, color: "var(--color-on-accent)" } : { background: `${color}24`, color, borderColor: `${color}66` }}
       className="mono inline-flex items-center gap-1 rounded-[6px] border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.1em]"
     >
       {children}
@@ -529,7 +497,7 @@ export function BigStat({
 }) {
   return (
     <div className="panel lift relative overflow-hidden p-4 hover:border-cream/22">
-      <div className="absolute -right-6 -top-8 h-24 w-24 rounded-full blur-2xl" style={{ background: `${color}22` }} />
+      <div aria-hidden className="absolute -right-6 -top-8 h-24 w-24 rounded-full blur-2xl" style={{ background: `${color}22` }} />
       <div className="relative flex items-start justify-between gap-2">
         <span className="eyebrow">{label}</span>
         <span aria-hidden style={{ color }} className="opacity-75">
@@ -547,15 +515,7 @@ export function BigStat({
   );
 }
 
-export function EmptyState({
-  title,
-  hint,
-  action,
-}: {
-  title: string;
-  hint?: string;
-  action?: ReactNode;
-}) {
+export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed hairline px-6 py-10 text-center">
       <p className="text-[15px] font-medium text-cream-dim">{title}</p>
@@ -569,15 +529,7 @@ export function Skeleton({ className }: { className?: string }) {
   return <div aria-hidden className={cx("skel", className)} />;
 }
 
-export function Reveal({
-  children,
-  delay = 0,
-  className,
-}: {
-  children: ReactNode;
-  delay?: number;
-  className?: string;
-}) {
+export function Reveal({ children, delay = 0, className }: { children: ReactNode; delay?: number; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(false);
   useEffect(() => {

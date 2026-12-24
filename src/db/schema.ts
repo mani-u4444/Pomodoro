@@ -54,3 +54,15 @@ export const settings = pgTable("settings", {
   key: text("key").notNull().unique(),
   value: jsonb("value"),
 });
+
+export const users = pgTable("users", {
+  id: serial("id").primaryKey(),
+  username: text("username").notNull().unique(),
+  name: text("name"),
+  passHash: text("pass_hash").notNull(),
+  salt: text("salt").notNull(),
+  role: text("role").notNull().default("member"), // admin | member
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  lastSeen: timestamp("last_seen", { withTimezone: true }),
+});

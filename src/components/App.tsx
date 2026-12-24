@@ -11,7 +11,9 @@ import HelpGuide, { GLOSSARY } from "./HelpGuide";
 import SheetsPanel from "./SheetsPanel";
 import ToneStudio from "./ToneStudio";
 import AppearancePanel from "./AppearancePanel";
-import { enqueue, isSheetUrl, sessionRow, sheets } from "@/lib/gsync";
+import { AuthGate, SyncPill, UsersPanel, useSheetSync, type Me } from "./Account";
+import { enqueue, isSheetUrl, rowToSession, sessionRow, sheets, type Row } from "@/lib/gsync";
+import { cacheData, loadPrefs, readCachedData, savePrefs } from "@/lib/prefs";
 import { Btn, Chip, Field, Kbd, Modal, Panel, Reveal, Skeleton, SrOnly, Toggle, cx } from "./ui";
 import {
   IconCalendar,
@@ -75,6 +77,7 @@ const DEFAULT_SETTINGS: Settings = {
   sheetSecret: "",
   sheetAutoPush: false,
   sheetAutoPull: false,
+  syncSeconds: 2,
   sheetLastSync: null,
   sheetLastResult: null,
 };
@@ -97,7 +100,9 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsView, setSettingsView] = useState<"timer" | "appearance" | "sounds" | "sheets">("timer");
+  const [settingsView, setSettingsView] = useState<
+    "timer" | "appearance" | "sounds" | "sheets" | "people"
+  >("timer");
   const [showGuide, setShowGuide] = useState(false);
   const [showStart, setShowStart] = useState(true);
   const [verdictId, setVerdictId] = useState<number | null>(null);
@@ -107,6 +112,7 @@ export default function App() {
   settingsRef.current = settings;
   const loadedRef = useRef(false);
   const wokeRef = useRef(false);
+  const markDirtyRef = useRef<((id: number) => void) | null>(null);
   const tabBtns = useRef<(HTMLButtonElement | null)[]>([]);
 
   const say = useCallback((msg: string, action?: { label: string; run: () => void }) => {
@@ -212,21 +218,101 @@ export default function App() {
   }, [setTab]);
 
   /* ---------------- data ---------------- */
+  const pullFromSheet = useCallback(
+    async (cfg: Settings) => {
+      if (!isSheetUrl(cfg.sheetUrl)) return null;
+      const res = await sheets.pull(cfg.sheetUrl, cfg.sheetSecret);
+      if (!res.ok) throw new Error(res.error || "the sheet refused the request");
+      const taskRows = (res.tasks || []) as Row[];
+      const routineRows = (res.routines || []) as Row[];
+      const tNames = new Map(taskRows.map((r, i) => [String(r.name || "").toLowerCase(), -(i + 1)]));
+      const rNames = new Map(routineRows.map((r, i) => [String(r.name || "").toLowerCase(), -(i + 1)]));
+      const tasksLocal: Task[] = taskRows.map((r, i) => ({
+        id: -(i + 1),
+        name: String(r.name || "task"),
+        category: (String(r.category || "deep_work") as Task["category"]) || "deep_work",
+        color: String(r.color || "#e6a244"),
+        estimateMinutes: Number(r.estimateMinutes || 0),
+        status: (String(r.status || "active") as Task["status"]) || "active",
+        notes: String(r.notes || "") || null,
+        createdAt: String(r.createdAt || new Date().toISOString()),
+      }));
+      const routineLocal: Routine[] = routineRows.map((r, i) => {
+        let steps: Routine["steps"] = [];
+        try {
+          steps = JSON.parse(String(r.steps || "[]"));
+        } catch {
+          steps = [];
+        }
+        return {
+          id: -(i + 1),
+          name: String(r.name || "combination"),
+          description: String(r.description || "") || null,
+          steps: Array.isArray(steps) ? steps : [],
+          isSystem: String(r.isSystem) === "yes",
+          createdAt: String(r.createdAt || new Date().toISOString()),
+        };
+      });
+      const list = ((res.sessions || []) as Row[])
+        .map((row, i) => {
+          const mapped = rowToSession(row, tNames, rNames);
+          if (!mapped) return null;
+          return { ...(mapped as unknown as Session), id: -(i + 1) } as Session;
+        })
+        .filter(Boolean)
+        .sort((a, b) => new Date(b!.startedAt).getTime() - new Date(a!.startedAt).getTime()) as Session[];
+      setTasks(tasksLocal);
+      setRoutines(routineLocal);
+      setSessions(list);
+      cacheData({ at: Date.now(), data: { tasksLocal, routineLocal, list } });
+      return routineLocal;
+    },
+    [],
+  );
+
   const loadAll = useCallback(async () => {
-    const from = new Date();
-    from.setDate(from.getDate() - 180);
-    const [r, t, s, cfg] = await Promise.all([
-      api.routines.list(),
-      api.tasks.list(),
-      api.sessions.list(from.toISOString(), new Date(Date.now() + 864e5).toISOString()),
-      api.settings.get(),
-    ]);
-    setRoutines(r);
-    setTasks(t);
-    setSessions(s);
-    setSettings((prev) => ({ ...cfg, defaultRoutineId: cfg.defaultRoutineId ?? prev.defaultRoutineId }));
-    setError(null);
-    return r;
+    const cfgGuess: Settings = { ...DEFAULT_SETTINGS, ...(loadPrefs() ?? {}) };
+    try {
+      const from = new Date();
+      from.setDate(from.getDate() - 180);
+      const [r, t, s, cfg] = await Promise.all([
+        api.routines.list(),
+        api.tasks.list(),
+        api.sessions.list(from.toISOString(), new Date(Date.now() + 864e5).toISOString()),
+        api.settings.get(),
+      ]);
+      setRoutines(r);
+      setTasks(t);
+      setSessions(s);
+      setSettings((prev) => ({ ...prev, ...cfg, defaultRoutineId: cfg.defaultRoutineId ?? prev.defaultRoutineId }));
+      setError(null);
+      void pullFromSheet({ ...cfgGuess, ...cfg });
+      return r;
+    } catch {
+      // no server cache configured: the Google Sheet becomes the whole backend
+      try {
+        const rows = await pullFromSheet(cfgGuess);
+        setError(null);
+        return rows ?? [];
+      } catch (e) {
+        const cached = readCachedData<{ tasksLocal: Task[]; routineLocal: Routine[]; list: Session[] }>();
+        if (cached?.data) {
+          setTasks(cached.data.tasksLocal);
+          setRoutines(cached.data.routineLocal);
+          setSessions(cached.data.list);
+          setError(null);
+          return cached.data.routineLocal;
+        }
+        setError(e instanceof Error ? e.message : "Could not load your data.");
+        return [];
+      }
+    }
+  }, [pullFromSheet]);
+
+  // restore this browser's profile immediately, before any network call
+  useEffect(() => {
+    const saved = loadPrefs();
+    if (saved) setSettings((prev) => ({ ...prev, ...saved }));
   }, []);
 
   useEffect(() => {
@@ -268,7 +354,38 @@ export default function App() {
         });
         say(summary);
       } catch {
-        say("Could not save that interval — check the connection, then press Re-sync in Settings.");
+        // no server cache reachable: keep the block locally, queue it for the sheet, carry on
+        const id = -Date.now();
+        const local: Session = {
+          id,
+          kind: nextSeg.kind,
+          label: nextSeg.label,
+          taskId: p.taskId,
+          routineId: p.routineId,
+          startedAt: new Date(p.startedAt).toISOString(),
+          endedAt: new Date(p.endedAt).toISOString(),
+          plannedSeconds: nextSeg.minutes * 60,
+          actualSeconds: p.actualSeconds,
+          completed: p.completed,
+          quality: null,
+          tag: null,
+          distractions: p.distractions,
+          note: null,
+          source: "timer",
+          remoteId: `cadence-local-${id}`,
+          createdAt: new Date().toISOString(),
+        };
+        setSessions((prev) => [local, ...prev]);
+        if (nextSeg.kind !== "focus" && p.completed) setVerdictId(id);
+        markDirtyRef.current?.(id);
+        enqueue(
+          sessionRow(
+            local,
+            new Map(tasksRef.current.map((t) => [t.id, t.name])),
+            new Map(routinesRef.current.map((r) => [r.id, r.name])),
+          ),
+        );
+        say("Saved on this device — it will reach your sheet on the next sync tick.");
       }
     },
     [say, pushSession],
@@ -495,8 +612,65 @@ export default function App() {
 
   const saveSettings = useCallback((next: Settings) => {
     setSettings(next);
+    savePrefs(next); // instant, works with or without a server-side cache
     void api.settings.save(next).catch(() => undefined);
   }, []);
+
+  /* ------------------------------ accounts + sync ----------------------------- */
+  const [me, setMe] = useState<Me | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch("/api/auth")
+      .then((r) => r.json())
+      .then((d) => setMe(d?.user ?? null))
+      .catch(() => setMe(null))
+      .finally(() => setBooting(false));
+  }, []);
+
+  const mergeRemote = useCallback(
+    async (payload: { sessions: Row[]; tasks: Row[]; routines: Row[] }) => {
+      const known = new Set(sessions.map((s) => s.remoteId).filter(Boolean));
+      const tNames = new Map(tasks.map((t) => [t.name.toLowerCase(), t.id]));
+      const rNames = new Map(routineList.map((r) => [r.name.toLowerCase(), r.id]));
+      const rows = payload.sessions
+        .filter((r) => r.syncId && !known.has(String(r.syncId)))
+        .map((r) => rowToSession(r, tNames, rNames))
+        .filter(Boolean);
+      if (!rows.length) return;
+      const out = await fetch("/api/sessions/bulk", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ rows }),
+      })
+        .then((x) => x.json())
+        .catch(() => ({ inserted: 0 }));
+      if (out?.inserted) {
+        setSyncNote(`${out.inserted} row(s) arrived from the sheet`);
+        window.setTimeout(() => setSyncNote(null), 5000);
+        void loadAll();
+      }
+    },
+    [sessions, tasks, routineList, loadAll],
+  );
+
+  const { state: sync, markDirty } = useSheetSync({
+    settings,
+    sessions,
+    tasks,
+    routines: routineList,
+    owner: me?.username || "default",
+    onRemote: mergeRemote as never,
+    onRemoteSettings: (row) => {
+      // never let a stale sheet secret/URL overwrite what is typed in right now
+      const { sheetSecret: _s, ...safe } = row as Settings;
+      void _s;
+      setSettings((prev) => ({ ...prev, ...safe, sheetUrl: prev.sheetUrl || safe.sheetUrl }));
+    },
+  });
+
+  markDirtyRef.current = markDirty;
 
   /** one-tap theme cycler — handy with a thumb on a phone */
   const cycleTheme = useCallback(() => {
@@ -522,7 +696,7 @@ export default function App() {
         say(res?.reason ?? "Nothing to seed.");
       }
     } catch {
-      say("Seeding failed — the database was unreachable.");
+      say("Could not write the sample entries — check your connection.");
     } finally {
       setSeeding(false);
     }
@@ -552,6 +726,28 @@ export default function App() {
     setTab(TABS[next].id);
     tabBtns.current[next]?.focus();
   };
+
+  if (booting) {
+    return (
+      <div className="app-bg flex min-h-dvh items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <IconMark className="h-11 w-11 animate-spin text-amber" style={{ animationDuration: "6s" }} />
+          <p className="mono text-[11.5px] uppercase tracking-[0.24em] text-cream-mute">checking your session…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!me) {
+    return (
+      <AuthGate
+        onSignedIn={(user) => {
+          setMe(user);
+          void loadAll();
+        }}
+      />
+    );
+  }
 
   if (loading) {
     return (
@@ -620,6 +816,7 @@ export default function App() {
                 {KIND_META[currentSeg.kind].short} {clockFromMs(timer.remainingMs)} left
               </span>
             )}
+            <SyncPill state={sync} />
             <Btn
               size="sm"
               variant="outline"
@@ -690,7 +887,7 @@ export default function App() {
       >
         {error && (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rust/50 bg-rust/10 px-4 py-3 text-[13px] text-cream">
-            <span>Database unreachable: {error}</span>
+            <span>Could not reach your data: {error}</span>
             <Btn size="sm" variant="primary" onClick={() => void loadAll().then(() => say("Re-synced."))}>
               Try again
             </Btn>
@@ -963,6 +1160,7 @@ export default function App() {
               { id: "appearance", label: "Appearance" },
               { id: "sounds", label: "Alert tones" },
               { id: "sheets", label: "Google Sheets backend" },
+              { id: "people", label: `People${me.role === "admin" ? "" : " (view)"}` },
             ] as const
           ).map((v) => (
             <button
@@ -987,9 +1185,45 @@ export default function App() {
               sessions={sessions}
               tasks={tasks}
               routines={routineList}
+              owner={me?.username || "default"}
               onImported={() => void loadAll()}
+              onSettings={(row) => {
+                const { sheetSecret: _s, ...safe } = row as Settings;
+                void _s;
+                setSettings((prev) => ({ ...prev, ...safe, sheetUrl: prev.sheetUrl || safe.sheetUrl }));
+                say("Profile restored from your sheet.");
+              }}
               say={say}
             />
+          </div>
+        )}
+
+        {settingsView === "people" && (
+          <div className="max-h-[80vh] overflow-y-auto pr-1">
+            <UsersPanel me={me} />
+            <div className="panel mt-4 p-4">
+              <p className="eyebrow">signed in</p>
+              <p className="mono mt-1 text-[13px] text-cream">
+                {me.username} · {me.role}
+              </p>
+              <Btn
+                size="sm"
+                variant="danger"
+                className="mt-3"
+                onClick={async () => {
+                  await fetch("/api/auth", {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ action: "logout" }),
+                  }).catch(() => undefined);
+                  setMe(null);
+                  setSessions([]);
+                  say("Signed out.");
+                }}
+              >
+                Sign out
+              </Btn>
+            </div>
           </div>
         )}
 
@@ -1120,11 +1354,11 @@ export default function App() {
           </Panel>
           <Panel eyebrow="data" title="Ledger storage" bodyClass="p-4">
             <p className="text-[12.5px] text-cream-mute">
-              Intervals, tasks and combinations live in your Postgres ledger. The running timer is mirrored to this
-              browser, so refreshing never loses the clock.
+              Intervals, tasks, combinations and your profile live in your Google Sheet. The running timer is mirrored
+              to this browser too, so refreshing never loses the clock.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
-              <Btn size="sm" variant="outline" onClick={() => void loadAll().then(() => say("Re-synced from the database."))}>
+              <Btn size="sm" variant="outline" onClick={() => void loadAll().then(() => say("Re-synced from your sheet and cache."))}>
                 Re-sync
               </Btn>
               <Btn size="sm" variant="soft" onClick={seedDemo} disabled={seeding}>

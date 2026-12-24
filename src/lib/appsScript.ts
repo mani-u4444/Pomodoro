@@ -25,6 +25,7 @@ var TABS = {
   sessions: 'Sessions',
   tasks: 'Tasks',
   routines: 'Routines',
+  settings: 'Settings',
   log: 'SyncLog'
 };
 
@@ -34,6 +35,7 @@ var HEADERS = {
     'driftTaps', 'note', 'source', 'pushedAt'],
   Tasks: ['syncId', 'name', 'category', 'color', 'estimateMinutes', 'status', 'notes', 'createdAt'],
   Routines: ['syncId', 'name', 'description', 'steps', 'isSystem', 'createdAt'],
+  Settings: ['syncId', 'owner', 'json', 'updatedAt'],
   SyncLog: ['at', 'action', 'sessions', 'tasks', 'routines', 'result']
 };
 
@@ -92,6 +94,7 @@ function handle_(payload) {
       out.sessions = upsert_('Sessions', toRows_('Sessions', payload.sessions || []));
       out.tasks = upsert_('Tasks', toRows_('Tasks', payload.tasks || []));
       out.routines = upsert_('Routines', toRows_('Routines', payload.routines || []));
+      out.settings = upsert_('Settings', toRows_('Settings', payload.settings || []));
       log_(action, out.sessions, out.tasks, out.routines, 'ok');
       return json_(out);
     }
@@ -105,6 +108,7 @@ function handle_(payload) {
       out.sessions = read_('Sessions');
       out.tasks = read_('Tasks');
       out.routines = read_('Routines');
+      out.settings = read_('Settings');
       log_(action, out.sessions.length, out.tasks.length, out.routines.length, 'ok');
       return json_(out);
     }
@@ -114,6 +118,7 @@ function handle_(payload) {
         tasks: truncate_('Tasks'),
         routines: truncate_('Routines')
       };
+      out.wiped.settings = truncate_('Settings');
       log_('wipe', out.wiped.sessions, out.wiped.tasks, out.wiped.routines, 'ok');
       return json_(out);
     }

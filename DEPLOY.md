@@ -1,74 +1,74 @@
-# Cadence — Google Sheets backend + Vercel deploy
+# Cadence — Google Sheets is the backend
 
-Cadence keeps its ledger in Postgres and can mirror every row into **your own Google Sheet** through a small
-**Apps Script** web app. The script, the setup steps and all controls live in the app under
-**Settings → Google Sheets backend**.
+Cadence writes every interval, task, combination and profile setting into **your own Google Sheet** through a small
+Apps Script web app. There is no database service, no API key and **nothing to configure in the deployment's
+environment variables** — the sheet URL and secret live in the app (Settings → Google Sheets backend), saved to your
+browser and to your profile, so you can change them any time without redeploying.
 
-## 1. The sheet (2 minutes)
+## 1. Connect your sheet (2 minutes, one time)
 
-1. Create a Google Sheet → **Extensions → Apps Script**.
-2. In Cadence: **Settings → Google Sheets backend → Copy code** (or *Download Code.gs*) and paste it into the editor.
-3. Edit `var SECRET = 'CHANGE_ME_TO_ANY_LONG_STRING';` — pick any long phrase.
-4. Save, then run the function **`setup_`** once and authorise. It creates four tabs:
+1. Open (or create) a Google Sheet → **Extensions → Apps Script**.
+2. **Settings → Google Sheets backend → Copy code** (or *Download Code.gs*) and paste it into the editor.
+3. Replace `CHANGE_ME_TO_ANY_LONG_STRING` in `var SECRET` with any long phrase; put the same phrase in the Secret
+   field in Settings.
+4. Save, then run **`setup_`** once and authorise — it creates the tabs (it also self-heals them on later writes).
+5. **Deploy → New deployment → Web app**, _Execute as: Me_, _Who has access: Anyone_. Copy the URL ending in `/exec`.
+6. Paste that URL + secret into Settings and press **Test connection** → then **Push all**.
 
-   | Tab        | Contents                                                            |
-   | ---------- | ------------------------------------------------------------------- |
-   | `Sessions` | one row per interval: work, breaks, free runs, hand-written entries |
-   | `Tasks`    | task name, category, colour, estimate, status, notes                |
-   | `Routines` | your interval combinations, `steps` stored as JSON                  |
-   | `SyncLog`  | audit trail of every sync the app performed                         |
+That is the whole setup. From here the app syncs on its own.
 
-5. **Deploy → New deployment → Web app**, with _Execute as: Me_ and _Who has access: Anyone_. Copy the URL that
-   ends in `/exec`.
-6. Back in Cadence, paste that URL plus the same secret, press **Test connection**, then **Push all**.
+## 2. Sync behaviour
 
-### Protocol
+* The client runs a loop every **`syncSeconds`** seconds — default **2** (choose 1 / 2 / 5 / 15 / 60 in Settings).
+* Locally changed ledger rows are pushed on the next tick, together with the task and combination lists.
+* The sheet is re-read every ~15 seconds and whenever the tab becomes visible, so edits made in Google Sheets or on
+  another phone show up by themselves.
+* Rows are matched on `syncId` ↔ `sessions.remote_id`, so pushing the same interval twice never duplicates it.
+* Requests go **directly from the browser to Google**. If that is blocked (strict network, extension, VPN), the exact
+  same request is retried through `/api/sheets` on the deployed app — no configuration, no keys.
+* The header pill tells you the truth: `sheets idle · 12:04:31`, `syncing`, `error · <reason>`, plus a queue count
+  while you are offline. Queued rows are sent as soon as the connection returns.
 
-Every request is a `POST` with `Content-Type: text/plain` (Apps Script cannot answer CORS pre-flights) and a JSON body:
+## 3. What each tab holds
 
-```json
-{ "secret": "...", "action": "ping | push | append | pull | wipe", "sessions": [], "tasks": [], "routines": [] }
-```
+| Tab | Contents |
+| --- | --- |
+| `Sessions` | one row per interval: date, start/end, kind, label, task, routine, minutes, planned, completed, verdict, tag, drift taps, note |
+| `Tasks` | task name, category, colour, estimate, status, notes |
+| `Routines` | your interval combinations, `steps` stored as JSON |
+| `Settings` | your profile per key (theme, density, tones, goal, sync cadence) |
+| `SyncLog` | timestamped audit of every sync the app performed |
 
-Rows are **upserted by `syncId`**, so pushing twice never duplicates. `pull` returns the sheet rows, which Cadence
-re-imports into its own database — that is how you restore or migrate a deployment.
+Settings are written to the sheet with the rest of the push, and read back on **Pull from sheet** — so signing in on a
+new device and pulling restores your whole setup.
 
-## 2. Vercel
+## 4. Deploying
 
-```bash
-vercel link
-vercel env add DATABASE_URL        # postgres: Neon / Supabase / Vercel Postgres
-npm run build && vercel deploy --prod
-```
+Push the repo to GitHub and import it in Vercel; **add no environment variables**. The build works with the defaults:
 
-* Only `DATABASE_URL` is required. The sheet URL and secret are stored in the `settings` row (and this browser),
-  never in build-time env, so you can change them without redeploying.
-* After the first deploy the schema is empty: run `npx drizzle-kit push` once locally against that database, or let
-  your provider's migration run.
-* To bring existing data into the new deployment: open **Settings → Google Sheets backend → Pull from sheet**.
-* Client-side only keys: `NEXT_PUBLIC_*` — nothing in Cadence needs one.
+* With a SQL connection string attached (any provider you already have), Cadence uses it as an *optional* cache for
+  accounts and settings and you get the **People** screen for multiple users.
+* Without one, Cadence runs entirely on your Google Sheet plus this browser's profile. The sign-in screen offers
+  **Use this device profile** and every feature keeps working — timer, ledger, calendar, insights, tones, sync.
 
-## 3. Everyday use
+## 5. Mobile
 
-| Want to…                                 | Do this                                                        |
-| ---------------------------------------- | -------------------------------------------------------------- |
-| Record as you work                       | Console → pick a combination → bind a task → Start (`space`)    |
-| Mark a break as wasted                   | Answer the verdict card, or change it later in the Ledger       |
-| Add time you already spent               | Ledger → **Log time**                                           |
-| See a month at a glance                  | Calendar tab (click a day to open it in the Ledger)             |
-| Get the raw rows into a spreadsheet now   | Ledger → **CSV**                                                |
-| Keep the sheet current automatically     | Settings → **Auto-push finished intervals**                     |
-| Move to a new deployment                 | Push all → redeploy → Pull from sheet                           |
+* Responsive to ~360px: bottom tab bar, thumb-height transport controls, sheet-style dialogs, compact density.
+* Vibration per tone (Settings → Alert tones → *Vibrate too*, or *Test vibration* in Appearance).
+* Notifications need HTTPS plus permission: Settings → Appearance → *Test notification*.
+* For lock-screen alerts, install it: Chrome menu → *Add to Home screen* (iOS: Share → *Add to Home Screen*). The
+  bundled `manifest.webmanifest` + `sw.js` register the service worker, so interval alerts arrive with the Cadence
+  icon and tapping one returns to the app.
+* *Keep the screen awake* holds a wake lock while a chain runs.
 
-## 4. Mobile (phone / tablet)
+## 6. Everyday use
 
-* The UI is responsive down to ~360px: bottom tab bar, thumb-height transport controls, sheet-style dialogs,
-  clamp-scaled numbers, and a **Compact** density (Settings → Appearance).
-* **Vibration** uses the Vibration API — enable _Vibrate with every alert tone_ and press _Test vibration_.
-* **Notifications** need HTTPS plus a granted permission. Press _Test notification_ in Settings → Appearance.
-* For **lock-screen / background** interval alerts, install the app: Chrome menu → _Add to Home screen_
-  (iOS: Share → _Add to Home Screen_). `public/manifest.webmanifest` + `public/sw.js` ship with the app, so the
-  installed version registers the service worker, shows notifications with the Cadence icon and reopens the right tab.
-* A **wake lock** keeps the screen on during a chain (Settings → Appearance → Keep the screen awake).
-* Themes are pure CSS custom-property sets (`src/app/globals.css`, ids in `src/lib/themes.ts`) and are written to
-  `localStorage` **and** the `settings` row, so the choice follows you between devices without a rebuild.
+| Want to… | Do this |
+| --- | --- |
+| Record as you work | Console → pick a combination → bind a task → Start (`space`) |
+| Mark a break as wasted | Answer the verdict card, or change it later in the Ledger |
+| Add time you already spent | Ledger → **Log time** |
+| See a month at a glance | Calendar tab (click a day to open it in the Ledger) |
+| Move to a new sheet | Settings → paste the new URL → **Push all** |
+| Move to a new device | Sign in → Settings → paste URL + secret → **Pull from sheet** |
+| Get the raw rows now | Ledger → **CSV** |
